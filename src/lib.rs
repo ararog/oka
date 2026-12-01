@@ -1,7 +1,8 @@
 #![doc = include_str!("../README.md")]
 #![deny(missing_docs)]
-use moka::future::Cache as MokaCache;
 use serde::{Serialize, de::DeserializeOwned};
+use std::marker::PhantomData;
+#[cfg(any(feature = "runtime-tokio", feature = "runtime-smol"))]
 use std::sync::Arc;
 use std::{pin::Pin, time::Duration};
 use thiserror::Error;
@@ -16,76 +17,99 @@ pub type CacheResult<T> = Result<T, CacheError>;
 /// Type alias for boxed future result
 pub type CacheFutureResult<'a, T> = Pin<Box<dyn Future<Output = CacheResult<T>> + Send + 'a>>;
 
-#[cfg(any(feature = "tokio", feature = "smol"))]
+#[cfg(any(feature = "runtime-tokio", feature = "runtime-smol"))]
 /// Typed lias for Shared data
 pub type Shared<T> = Arc<T>;
 
-#[cfg(any(feature = "tokio", feature = "smol"))]
+#[cfg(any(feature = "runtime-tokio", feature = "runtime-smol"))]
 /// Trait bounds alias for L2 cache backend
 pub trait SharedValue: Send + Sync {}
 
-#[cfg(any(feature = "tokio", feature = "smol"))]
+#[cfg(any(feature = "runtime-tokio", feature = "runtime-smol"))]
 /// Trait bounds alias for L2 cache backend
-pub trait SharedL2Backend: L2CacheBackend + Send + Sync {}
+pub trait SharedL1CacheBackend: L1CacheBackend + Send + Sync {}
 
-#[cfg(any(feature = "tokio", feature = "smol"))]
-impl<T> SharedL2Backend for T where T: L2CacheBackend + Send + Sync {}
+#[cfg(any(feature = "runtime-tokio", feature = "runtime-smol"))]
+impl<T> SharedL1CacheBackend for T where T: L1CacheBackend + Send + Sync {}
+
+#[cfg(any(feature = "runtime-tokio", feature = "runtime-smol"))]
+/// Trait bounds alias for L2 cache backend
+pub trait SharedL2CacheBackend: L2CacheBackend + Send + Sync {}
+
+#[cfg(any(feature = "runtime-tokio", feature = "runtime-smol"))]
+impl<T> SharedL2CacheBackend for T where T: L2CacheBackend + Send + Sync {}
 
 #[derive(Error, Debug)]
 /// CacheError type and its variants
 pub enum CacheError {
-    #[error("L2 storage error: {0}")]
+    #[error("Backend error: {0}")]
     /// Variant for backend errors
-    BackendError(String),
+    Backend(String),
     #[error("Serialization error: {0}")]
     /// Variant for serialization errors
-    SerializationError(String),
+    Serialization(String),
 }
 
+impl CacheError {
+    /// Create a backend error
+    pub fn backend(error: impl ToString) -> CacheError {
+        CacheError::Backend(error.to_string())
+    }
+
+    /// Create a serialization error
+    pub fn serialization(error: impl ToString) -> CacheError {
+        CacheError::Serialization(error.to_string())
+    }
+}
+
+/// L1CacheBackend definition
+pub trait L1CacheBackend: CacheBackend {}
+
+/// L2CacheBackend definition
+pub trait L2CacheBackend: CacheBackend {}
+
 /// L2 Baackend trait
-pub trait L2CacheBackend {
+pub trait CacheBackend {
     /// Get a entry
-    fn get<'a>(&'a self, key: &'a str) -> CacheFutureResult<'a, Option<String>>;
+    fn get<'a>(&'a self, key: &'a str) -> CacheFutureResult<'a, Option<Vec<u8>>>;
     /// Set a entry
-    fn set<'a>(&'a self, key: &'a str, value: String, ttl: Duration) -> CacheFutureResult<'a, ()>;
+    fn set<'a>(&'a self, key: &'a str, value: &'a [u8], ttl: Duration)
+    -> CacheFutureResult<'a, ()>;
     /// Delete a entry
     fn delete<'a>(&'a self, key: &'a str) -> CacheFutureResult<'a, ()>;
 }
 
 /// OkaCache is our main type
-pub struct OkaCache<V> {
-    l1: MokaCache<String, V>,
-    l2: Shared<dyn SharedL2Backend>,
+pub struct Cache<V> {
+    l1: Shared<dyn SharedL1CacheBackend>,
+    l2: Shared<dyn SharedL2CacheBackend>,
     l2_ttl: Duration,
+    _marker: PhantomData<V>,
 }
 
-impl<V> OkaCache<V>
+impl<V> Cache<V>
 where
     V: Clone + SharedValue + Serialize + DeserializeOwned + 'static,
 {
-    /// Crate a enw OkaCache
+    /// Crate a enw Cache
     pub fn new(
-        l2: Arc<dyn SharedL2Backend>,
-        l1_max_capacity: u64,
-        l1_ttl: Duration,
+        l1: Shared<dyn SharedL1CacheBackend>,
+        l2: Shared<dyn SharedL2CacheBackend>,
         l2_ttl: Duration,
     ) -> Self {
-        let l1 = MokaCache::builder()
-            .max_capacity(l1_max_capacity)
-            .time_to_live(l1_ttl)
-            .build();
-
-        Self { l1, l2, l2_ttl }
+        Self { l1, l2, l2_ttl, _marker: PhantomData }
     }
 
     /// Retrieve a value from the cache
     pub fn get<'a>(&'a self, key: &'a str) -> CacheFutureResult<'a, Option<V>> {
         let future = async move {
-            if let Some(val) = self
+            if let Some(raw) = self
                 .l1
                 .get(key)
-                .await
+                .await?
             {
+                let val: V = postcard::from_bytes(&raw).map_err(CacheError::serialization)?;
+
                 return Ok(Some(val));
             }
 
@@ -94,12 +118,12 @@ where
                 .get(key)
                 .await?
             {
-                let val: V = serde_json::from_str(&raw)
-                    .map_err(|e| CacheError::SerializationError(e.to_string()))?;
-                // Backfill L1
                 self.l1
-                    .insert(key.to_string(), val.clone())
-                    .await;
+                    .set(key, &raw, Duration::from_secs(0))
+                    .await?;
+
+                let val: V = postcard::from_bytes(&raw).map_err(CacheError::serialization)?;
+
                 return Ok(Some(val));
             }
 
@@ -112,14 +136,13 @@ where
     /// Set a value on cache
     pub fn set<'a>(&'a self, key: &'a str, value: V) -> CacheFutureResult<'a, ()> {
         let future = async move {
-            let raw = serde_json::to_string(&value)
-                .map_err(|e| CacheError::SerializationError(e.to_string()))?;
+            let raw: Vec<u8> = postcard::to_stdvec(&value).map_err(CacheError::serialization)?;
             self.l2
-                .set(key, raw, self.l2_ttl)
+                .set(key, &raw, self.l2_ttl)
                 .await?;
             self.l1
-                .insert(key.to_string(), value)
-                .await;
+                .set(key, &raw, Duration::from_secs(0))
+                .await?;
             Ok(())
         };
 
@@ -130,8 +153,8 @@ where
     pub fn invalidate<'a>(&'a self, key: &'a str) -> CacheFutureResult<'a, ()> {
         let future = async move {
             self.l1
-                .invalidate(key)
-                .await;
+                .delete(key)
+                .await?;
             self.l2
                 .delete(key)
                 .await?;

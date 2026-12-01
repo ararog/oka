@@ -2,12 +2,16 @@
 mod fs;
 #[cfg(feature = "mock")]
 mod mock;
-#[cfg(feature = "valkey")]
-mod valkey;
+#[cfg(feature = "moka")]
+mod moka;
+#[cfg(feature = "redis")]
+mod redis;
 
 #[cfg(feature = "fs")]
 pub use fs::FileSystemBackend;
 #[cfg(feature = "mock")]
 pub use mock::MockBackend;
-#[cfg(feature = "valkey")]
-pub use valkey::ValkeyBackend;
+#[cfg(feature = "moka")]
+pub use moka::MokaBackend;
+#[cfg(feature = "redis")]
+pub use redis::RedisBackend;
