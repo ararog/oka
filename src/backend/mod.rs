@@ -1,5 +1,7 @@
 #[cfg(feature = "fs")]
 mod fs;
+#[cfg(feature = "memcache")]
+mod memcache;
 #[cfg(feature = "mock")]
 mod mock;
 #[cfg(feature = "moka")]
@@ -9,6 +11,8 @@ mod redis;
 
 #[cfg(feature = "fs")]
 pub use fs::FileSystemBackend;
+#[cfg(feature = "memcache")]
+pub use memcache::MemcacheBackend;
 #[cfg(feature = "mock")]
 pub use mock::MockBackend;
 #[cfg(feature = "moka")]

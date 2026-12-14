@@ -1,5 +1,9 @@
 #![doc = include_str!("../README.md")]
 #![deny(missing_docs)]
+
+#[cfg(all(feature = "redis", not(feature = "runtime-tokio")))]
+compile_error!("Redis backend is only supported with Tokio");
+
 use serde::{Serialize, de::DeserializeOwned};
 use std::marker::PhantomData;
 #[cfg(any(feature = "runtime-tokio", feature = "runtime-smol"))]
