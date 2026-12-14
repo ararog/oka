@@ -6,7 +6,9 @@ oka is a L1 and L2 caching library for rust async applications.
 
 ## Features
 
-- Protocol version 13
+- L1 and L2 cache
+- L1 backends: Moka
+- L2 backends: Filesystem, Redis, Memcache and Mock
 
 ## Installation
 
@@ -17,12 +19,28 @@ Add this to your `Cargo.toml`:
 oka = "0.1.0"
 ```
 
-### Runtime Features
+### Feature Flags
 
 Choose the appropriate runtime feature for your project:
 
-- `tokio` (default): Use with Tokio runtime
-- `smol` (default): Use with Tokio runtime
+- `runtime-tokio` (default): Use with Tokio runtime
+- `runtime-smol`: Use with smol runtime
+- `fs`: Filesystem cache
+- `memcache`: Memcache support
+- `mock`: Mocking support
+- `moka`: Moka support
+- `redis`: Redis suuport
+
+## Getting Started
+
+## Integration Tests
+
+The Redis and Memcached integration tests are ignored by default because they require running services. Run them with a service URL:
+
+```sh
+OKA_REDIS_URL=redis://127.0.0.1:6379 cargo test --test redis_backend -- --ignored
+OKA_MEMCACHE_URL=127.0.0.1:11211 cargo test --test memcache_backend -- --ignored
+```
 
 ## License
 
